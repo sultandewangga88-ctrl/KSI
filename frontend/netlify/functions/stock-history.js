@@ -205,16 +205,17 @@ async function fetchAlphaVantage(ticker, period, exchange) {
     apikey: apiKey
   });
 
-  if (config.avInterval) {
+    if (config.avInterval) {
     params.set('interval', config.avInterval);
   }
 
-  if (config.avFunction.includes('INTRADAY')) {
-    params.set('outputsize', 'full');
-  } else {
-    params.set('outputsize', 'full');
+  if (
+    config.avFunction === 'TIME_SERIES_INTRADAY' ||
+    config.avFunction === 'TIME_SERIES_DAILY'
+  ) {
+    params.set('outputsize', 'compact');
   }
-
+  
   const response = await fetch(
     `${ALPHA_BASE}?${params.toString()}`,
     { signal: AbortSignal.timeout(20000) }
