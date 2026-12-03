@@ -1,71 +1,355 @@
-// Proxy data harga saham -> Twelve Data. API key hanya ada di environment variable Netlify, tidak pernah di frontend.
-const PERIODS = {
-  "1D": { interval: "15min", size: 26, ttl: 60 },
-  "1W": { interval: "1h", size: 35, ttl: 120 },
-  "1M": { interval: "1day", size: 22, ttl: 900 },
-  "3M": { interval: "1day", size: 66, ttl: 900 },
-  "6M": { interval: "1day", size: 130, ttl: 900 },
-  "1Y": { interval: "1day", size: 252, ttl: 900 },
-  "5Y": { interval: "1week", size: 260, ttl: 3600 },
-  "ALL": { interval: "1month", size: 600, ttl: 3600 }
+
+const YAHOO_BASE =
+  'https://query1.finance.yahoo.com/v8/finance/chart/';
+
+const ALPHA_BASE =
+  'https://www.alphavantage.co/query';
+
+const STOCK_PROVIDERS = {
+  IDX: 'yahoo',
+  TSE: 'yahoo',
+  HKEX: 'yahoo',
+  NYSE: 'alphavantage',
+  NASDAQ: 'alphavantage',
+  LSE: 'alphavantage',
+  SSE: 'alphavantage'
 };
-// Kode bursa di Twelve Data. Verifikasi di https://twelvedata.com/exchanges bila ada bursa yang gagal.
-const EXCHANGES = { IDX: "IDX", NYSE: "NYSE", NASDAQ: "NASDAQ", LSE: "LSE", TSE: "JPX", HKEX: "HKEX", SSE: "SSE" };
-const cache = new Map(); // cache instance hangat, menghemat kredit API
 
-const reply = (status, body, ttl = 0) => ({
-  statusCode: status,
-  headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": ttl ? `public, max-age=${ttl}` : "no-store" },
-  body: JSON.stringify(body)
-});
-
-exports.handler = async (event) => {
-  const q = event.queryStringParameters || {};
-  const symbol = String(q.symbol || "").toUpperCase();
-  const period = String(q.period || "");
-  const exchange = String(q.exchange || "");
-  if (!/^[A-Z0-9.\-]{1,12}$/.test(symbol) || !PERIODS[period] || !EXCHANGES[exchange]) {
-    return reply(400, { ok: false, code: "BAD_REQUEST", message: "Parameter tidak valid." });
+const PERIOD_CONFIG = {
+  '1D': {
+    yahooRange: '1d',
+    yahooInterval: '5m',
+    avFunction: 'TIME_SERIES_INTRADAY',
+    avInterval: '5min'
+  },
+  '1W': {
+    yahooRange: '5d',
+    yahooInterval: '15m',
+    avFunction: 'TIME_SERIES_INTRADAY',
+    avInterval: '15min'
+  },
+  '1M': {
+    yahooRange: '1mo',
+    yahooInterval: '1d',
+    avFunction: 'TIME_SERIES_DAILY'
+  },
+  '3M': {
+    yahooRange: '3mo',
+    yahooInterval: '1d',
+    avFunction: 'TIME_SERIES_DAILY'
+  },
+  '6M': {
+    yahooRange: '6mo',
+    yahooInterval: '1d',
+    avFunction: 'TIME_SERIES_DAILY'
+  },
+  '1Y': {
+    yahooRange: '1y',
+    yahooInterval: '1d',
+    avFunction: 'TIME_SERIES_DAILY'
+  },
+  '5Y': {
+    yahooRange: '5y',
+    yahooInterval: '1wk',
+    avFunction: 'TIME_SERIES_WEEKLY'
+  },
+  'ALL': {
+    yahooRange: 'max',
+    yahooInterval: '1mo',
+    avFunction: 'TIME_SERIES_MONTHLY'
   }
-  const apiKey = process.env.TWELVE_DATA_API_KEY;
-  if (!apiKey) return reply(503, { ok: false, code: "NO_KEY", message: "API key data saham belum dipasang di Netlify." });
+};
 
-  const p = PERIODS[period];
-  const ck = `${symbol}|${exchange}|${period}`;
-  const hit = cache.get(ck);
-  if (hit && Date.now() - hit.t < p.ttl * 1000) return reply(200, hit.body, p.ttl);
+const YAHOO_SYMBOLS = {
+  BBCA: 'BBCA.JK',
+  BBRI: 'BBRI.JK',
+  '7203': '7203.T',
+  '6758': '6758.T',
+  '0700': '0700.HK',
+  '9988': '9988.HK'
+};
 
-  const url = new URL("https://api.twelvedata.com/time_series");
-  url.search = new URLSearchParams({
-    symbol, exchange: EXCHANGES[exchange], interval: p.interval, outputsize: String(p.size),
-    order: "ASC", timezone: "exchange", apikey: apiKey
-  }).toString();
+const ALPHA_SYMBOLS = {
+  HSBA: 'HSBA.LON',
+  AZN: 'AZN.LON',
+  '600519': '600519.SHH',
+  '601318': '601318.SHH'
+};
 
-  let data;
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    data = await res.json();
-  } catch (e) {
-    return reply(502, { ok: false, code: "UPSTREAM", message: "Penyedia data tidak merespons. Coba lagi sebentar." });
-  }
+const cache = new Map();
 
-  if (!data || data.status === "error" || !Array.isArray(data.values) || !data.values.length) {
-    const c = Number(data && data.code);
-    if (c === 429) return reply(429, { ok: false, code: "RATE_LIMIT", message: "Batas permintaan data tercapai. Coba lagi dalam 1 menit." });
-    if (c === 401) return reply(502, { ok: false, code: "BAD_KEY", message: "API key data saham tidak valid." });
-    return reply(404, { ok: false, code: "NOT_COVERED", message: "Saham/bursa ini tidak tersedia di paket data saat ini (paket gratis umumnya hanya NYSE dan NASDAQ)." });
-  }
-
-  const body = {
-    ok: true,
-    source: "Twelve Data",
-    symbol,
-    exchange: (data.meta && data.meta.exchange) || EXCHANGES[exchange],
-    currency: data.meta && data.meta.currency,
-    interval: p.interval,
-    fetchedAt: new Date().toISOString(),
-    points: data.values.map(v => ({ datetime: v.datetime, open: v.open, high: v.high, low: v.low, close: v.close, volume: v.volume }))
+function reply(statusCode, body, ttl = 0) {
+  return {
+    statusCode,
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': ttl > 0
+        ? `public, max-age=${ttl}`
+        : 'no-store'
+    },
+    body: JSON.stringify(body)
   };
-  cache.set(ck, { t: Date.now(), body });
-  return reply(200, body, p.ttl);
+}
+
+function normalizeTicker(ticker) {
+  return String(ticker || '')
+    .trim()
+    .toUpperCase();
+}
+
+function getYahooSymbol(ticker) {
+  if (ticker.includes('.')) return ticker;
+  return YAHOO_SYMBOLS[ticker] || ticker;
+}
+
+function getAlphaSymbol(ticker) {
+  if (ticker.includes('.')) return ticker;
+  return ALPHA_SYMBOLS[ticker] || ticker;
+}
+
+function makePoint(date, price) {
+  const numericPrice = Number(price);
+
+  if (!Number.isFinite(numericPrice)) return null;
+
+  const timestamp = /^\d{4}-\d{2}-\d{2}/.test(String(date))
+    ? Math.floor(new Date(date).getTime() / 1000)
+    : Number(date);
+
+  if (!Number.isFinite(timestamp)) return null;
+
+  return {
+    time: timestamp,
+    timestamp,
+    date: new Date(timestamp * 1000).toISOString(),
+    price: numericPrice,
+    close: numericPrice,
+    value: numericPrice
+  };
+}
+
+async function fetchYahoo(ticker, period, exchange) {
+  const config = PERIOD_CONFIG[period];
+  const symbol = getYahooSymbol(ticker);
+
+  const url = new URL(
+    encodeURIComponent(symbol),
+    YAHOO_BASE
+  );
+
+  url.searchParams.set('range', config.yahooRange);
+  url.searchParams.set('interval', config.yahooInterval);
+  url.searchParams.set('events', 'history');
+
+  const response = await fetch(url.toString(), {
+    headers: {
+      'User-Agent': 'Mozilla/5.0'
+    },
+    signal: AbortSignal.timeout(15000)
+  });
+
+  if (!response.ok) {
+    throw new Error(`Yahoo Finance HTTP ${response.status}`);
+  }
+
+  const data = await response.json();
+
+  if (data.chart?.error) {
+    throw new Error(
+      data.chart.error.description || 'Yahoo Finance gagal mengambil data.'
+    );
+  }
+
+  const result = data.chart?.result?.[0];
+
+  if (!result) {
+    throw new Error('Data saham tidak ditemukan di Yahoo Finance.');
+  }
+
+  const timestamps = result.timestamp || [];
+  const quotes = result.indicators?.quote?.[0]?.close || [];
+
+  const points = timestamps
+    .map((timestamp, index) => makePoint(timestamp, quotes[index]))
+    .filter(Boolean);
+
+  if (!points.length) {
+    throw new Error('Yahoo Finance tidak mengembalikan data historis.');
+  }
+
+  return {
+    ok: true,
+    source: 'Yahoo Finance (unofficial endpoint)',
+    symbol,
+    exchange,
+    currency: result.meta?.currency || null,
+    interval: config.yahooInterval,
+    fetchedAt: new Date().toISOString(),
+    points
+  };
+}
+
+async function fetchAlphaVantage(ticker, period, exchange) {
+  const apiKey = process.env.ALPHAVANTAGE_API_KEY;
+
+  if (!apiKey) {
+    throw new Error('ALPHAVANTAGE_API_KEY belum diatur di Netlify.');
+  }
+
+  const config = PERIOD_CONFIG[period];
+  const symbol = getAlphaSymbol(ticker);
+
+  const params = new URLSearchParams({
+    function: config.avFunction,
+    symbol,
+    apikey: apiKey
+  });
+
+  if (config.avInterval) {
+    params.set('interval', config.avInterval);
+  }
+
+  if (config.avFunction.includes('INTRADAY')) {
+    params.set('outputsize', 'full');
+  } else {
+    params.set('outputsize', 'full');
+  }
+
+  const response = await fetch(
+    `${ALPHA_BASE}?${params.toString()}`,
+    { signal: AbortSignal.timeout(20000) }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Alpha Vantage HTTP ${response.status}`);
+  }
+
+  const data = await response.json();
+
+  if (data.Note || data.Information || data['Error Message']) {
+    throw new Error(
+      data.Note ||
+      data.Information ||
+      data['Error Message']
+    );
+  }
+
+  const seriesKey = Object.keys(data).find(key =>
+    key.startsWith('Time Series')
+  );
+
+  if (!seriesKey) {
+    throw new Error('Alpha Vantage tidak menyediakan data historis untuk simbol ini.');
+  }
+
+  const series = data[seriesKey];
+
+  const points = Object.entries(series)
+    .map(([date, values]) => {
+      const close =
+        values['4. close'] ??
+        values['5. adjusted close'];
+
+      return makePoint(date, close);
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.time - b.time);
+
+  if (!points.length) {
+    throw new Error('Data historis Alpha Vantage kosong.');
+  }
+
+  return {
+    ok: true,
+    source: 'Alpha Vantage',
+    symbol,
+    exchange,
+    interval: config.avInterval || '1day',
+    fetchedAt: new Date().toISOString(),
+    points
+  };
+}
+
+exports.handler = async function (event) {
+  try {
+    const params = event.queryStringParameters || {};
+
+    const ticker = normalizeTicker(params.ticker);
+    const exchange = String(params.exchange || '')
+      .trim()
+      .toUpperCase();
+
+    const period = String(params.period || '1M')
+      .trim()
+      .toUpperCase();
+
+    if (!ticker || !exchange) {
+      return reply(400, {
+        ok: false,
+        message: 'Ticker dan exchange wajib diisi.'
+      });
+    }
+
+    if (!STOCK_PROVIDERS[exchange]) {
+      return reply(400, {
+        ok: false,
+        message: `Exchange ${exchange} belum didukung.`
+      });
+    }
+
+    if (!PERIOD_CONFIG[period]) {
+      return reply(400, {
+        ok: false,
+        message: 'Periode grafik tidak valid.'
+      });
+    }
+
+    const cacheKey = `${ticker}:${exchange}:${period}`;
+    const cached = cache.get(cacheKey);
+
+    if (cached && cached.expiresAt > Date.now()) {
+      return reply(200, cached.data, 60);
+    }
+
+    const provider = STOCK_PROVIDERS[exchange];
+
+    const result = provider === 'yahoo'
+      ? await fetchYahoo(ticker, period, exchange)
+      : await fetchAlphaVantage(ticker, period, exchange);
+
+    const output = {
+      ...result,
+      ticker,
+      exchangeCode: exchange,
+      period
+    };
+
+    const ttl = ['1D', '1W'].includes(period)
+      ? 60
+      : ['5Y', 'ALL'].includes(period)
+        ? 3600
+        : 900;
+
+    cache.set(cacheKey, {
+      data: output,
+      expiresAt: Date.now() + ttl * 1000
+    });
+
+    return reply(200, output, ttl);
+
+  } catch (error) {
+    const message = error.message || 'Terjadi kesalahan mengambil data saham.';
+
+    const isRateLimit =
+      /rate limit|too many requests|call frequency|thank you for using alpha vantage/i
+        .test(message);
+
+    return reply(isRateLimit ? 429 : 502, {
+      ok: false,
+      code: isRateLimit
+        ? 'RATE_LIMIT'
+        : 'MARKET_DATA_ERROR',
+      message
+    });
+  }
 };
