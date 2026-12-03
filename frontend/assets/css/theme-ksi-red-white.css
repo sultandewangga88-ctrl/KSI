@@ -1,0 +1,30 @@
+/* ============================================================================
+ * TEMA WARNA RESMI KSI-FIT (MERAH #DC2626 & PUTIH #FFFFFF)
+ * ============================================================================ */
+:root {
+  --ksi-red-primary: #DC2626;
+  --ksi-red-hover: #B91C1C;
+  --ksi-red-dark: #991B1B;
+  --ksi-red-soft: #FEF2F2;
+  --ksi-white: #FFFFFF;
+  --stock-up-green: #16A34A;
+  --stock-down-red: #DC2626;
+}
+
+body {
+  font-family: 'Inter', sans-serif;
+  background-color: var(--ksi-white);
+  color: #111827;
+}
+
+.ksi-btn-primary {
+  background-color: var(--ksi-red-primary);
+  color: var(--ksi-white);
+  font-weight: 700;
+  border-radius: 0.75rem;
+  transition: background-color 0.2s ease;
+}
+
+.ksi-btn-primary:hover {
+  background-color: var(--ksi-red-hover);
+}
